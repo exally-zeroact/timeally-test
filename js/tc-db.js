@@ -60,6 +60,25 @@
     session: function () {
       return client().auth.getSession().then(function (r) { return r.data && r.data.session; });
     },
+    /** ★メールのリンクの券で パスワードを決める★（今入っている人には触らない＝client() を通さない）
+     *  @returns 'ok' 決まった ／ 'dead' リンクが切れた ／ 'net' つながらない・混んでいる ／ 'ng' 断られた */
+    setPasswordByLink: function (token, password) {
+      var cfg = global.SUPA;
+      var stop = new AbortController();
+      var timer = setTimeout(function () { stop.abort(); }, 30000);
+      return fetch(cfg.url + '/auth/v1/user', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', apikey: cfg.key, Authorization: 'Bearer ' + token },
+        body: JSON.stringify({ password: password }),
+        signal: stop.signal,
+      }).then(function (r) {
+        if (r.ok) return 'ok';
+        if (r.status === 401 || r.status === 403) return 'dead';
+        if (r.status === 429 || r.status >= 500) return 'net';
+        /* 「前と同じ」＝もうそのパスワードになっている（返事だけ失われて押し直した時） */
+        return r.json().then(function (j) { return j.error_code === 'same_password' ? 'ok' : 'ng'; });
+      }).catch(function () { return 'net'; }).then(function (x) { clearTimeout(timer); return x; });
+    },
   };
 
   /* ★ログインが切れた（401 / JWT expired）を見分ける★

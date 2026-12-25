@@ -1755,6 +1755,75 @@ T('★ログインの3つのボタンが それぞれ違う所を呼ぶ', () => 
   ['auth.signIn', 'auth.signUp', 'auth.reset'].forEach((k) => ok(c.indexOf(k) >= 0, k + ' を呼んでいない'));
 });
 
+/* ── パスワードの決め直し（メールのリンクから来た時・2026-12-25） ──
+   ★リンクを開いても 新しいパスワードを決める所が無かった★（行き止まり）。
+   ★送る券は「リンクの券」だけ★＝今入っている人の券で送ると、別の人のパスワードが変わる。 */
+const pwLink = (email) => {
+  const b = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  return b({ alg: 'HS256' }) + '.' + b({ sub: 'u-link', email }) + '.sig';
+};
+async function openPwLink(replies, hash) {
+  const token = pwLink('shacho@example.com');
+  const p = openPage('login.html', hash || '#access_token=' + token + '&refresh_token=r&type=recovery');
+  const sent = [];
+  p.w.fetch = (url, o) => {
+    sent.push({ url, method: o.method, auth: o.headers.Authorization, body: JSON.parse(o.body) });
+    const [status, code] = replies.shift();
+    if (!status) return Promise.reject(new Error('切れた'));
+    return Promise.resolve({ ok: status === 200, status, json: () => Promise.resolve({ error_code: code }) });
+  };
+  const el = (id) => p.w.document.getElementById(id);
+  const press = async (a, b) => { el('np1').value = a; el('np2').value = b === undefined ? a : b; el('b-np').click(); await wait(); await wait(); };
+  return { p, sent, el, press, token, hash: () => p.w.location.hash };
+}
+{
+  const k = await openPwLink([[200]]);
+  T('login.html … ★再設定のリンクで開くと 新しいパスワードを決める札が出る', () => {
+    ok(!k.el('np').hidden && k.el('login').hidden, '札が出ていない');
+    ok(k.el('np-who').textContent.indexOf('shacho@example.com') >= 0, '誰のパスワードかが出ていない');
+  });
+  await k.press('short');
+  await k.press('new-pass-1', 'new-pass-2');
+  T('login.html … 短い・2つが違う時は 送らない', () => {
+    ok(k.sent.length === 0, '送っている');
+    ok(!k.el('alert').hidden, '訳を言っていない');
+  });
+  await k.press('new-pass-1');
+  T('login.html … ★リンクの券で1回だけ送り、ログインの所へ戻す（今入っている人には触らない）', () => {
+    ok(k.sent.length === 1 && k.sent[0].method === 'PUT' && /\/auth\/v1\/user$/.test(k.sent[0].url), '送り方が違う ' + JSON.stringify(k.sent));
+    ok(k.sent[0].auth === 'Bearer ' + k.token, 'リンクの券で送っていない');
+    ok(k.sent[0].body.password === 'new-pass-1', '送った字が違う');
+    ok(k.p.fake._calls.length === 0, 'ログイン中の人の口を呼んでいる ' + k.p.fake._calls.join());
+    ok(k.el('np').hidden && !k.el('login').hidden && k.hash() === '', '終わっていない');
+    ok(/ ok/.test(k.el('alert').className) && k.el('email').value === 'shacho@example.com', '決まったと言っていない');
+  });
+}
+for (const [name, reply, card, green, re] of [
+  ['切れたリンク(401)', [401], false, false, /リンク/],
+  ['切れたリンク(403)', [403], false, false, /リンク/],
+  ['つながらない', [0], true, false, /もう一度/],
+  ['混んでいる(429)', [429], true, false, /もう一度/],
+  ['倉庫の不調(500)', [500], true, false, /もう一度/],
+  ['断られた(422)', [422, 'weak_password'], true, false, /決められません/],
+  ['もう変わっている(422 same_password)', [422, 'same_password'], false, true, /決めました/],
+]) {
+  const k = await openPwLink([reply]);
+  await k.press('new-pass-1');
+  T('login.html … 決め直し：' + name + ' の時の字と札', () => {
+    ok(k.el('np').hidden === !card && k.el('login').hidden === card, '札の出方が違う');
+    ok((k.hash() !== '') === card, 'リンクの券の残し方が違う');
+    ok(re.test(k.el('alert').textContent) && / ok/.test(k.el('alert').className) === green, '字が違う ' + k.el('alert').textContent);
+    ok(!k.el('b-np').disabled, '釦が押せないまま');
+  });
+}
+{
+  const k = await openPwLink([], '#error=access_denied&error_code=otp_expired');
+  T('login.html … ★切れたリンクで開いたら 訳を言って ログインの所を出す', () => {
+    ok(k.el('np').hidden && !k.el('login').hidden && k.hash() === '', '札が出ている');
+    ok(!k.el('alert').hidden && /リンク/.test(k.el('alert').textContent), '訳を言っていない');
+  });
+}
+
 /* ★社長が覚えるURLは1つだけ★ … ログインしていなければ そのまま入口へ送る
    （「ログインへ」をもう1回押させる作りだと、login.html も覚えるURLになってしまう） */
 for (const file of ['index.html', 'shukei.html']) {

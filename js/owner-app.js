@@ -50,8 +50,61 @@
     el.hidden = !msg;
   }
 
+  /* ── パスワードの決め直し（メールのリンクから来た時だけ） ─────────
+     ★「今入っている人」ではなく ★リンクの券★で送る★（12-25 他のアプリで、別の人の
+       パスワードが変わる穴になっていた）。ここでは誰もログインさせない・ログアウトもさせない。
+     ★券は 決め終わるまで URL に残す★＝読み直しても続きができる。終わったら消す。 */
+  var DEAD_LINK = 'このリンクは使えません（時間が切れたか、もう使ったリンクです）。'
+    + 'メールアドレスを入れて「パスワードを忘れた」を押すと、新しいメールが届きます。';
+  function linkFromUrl() {
+    var p = new URLSearchParams(String(global.location.hash || '').replace(/^#/, ''));
+    if (p.get('error') || p.get('error_code')) return { dead: true };
+    if (p.get('type') !== 'recovery' || !p.get('access_token')) return null;
+    return { token: p.get('access_token'), email: emailOf(p.get('access_token')) };
+  }
+  /** 券に書いてあるメール（画面に出すだけ。読めなければ空） */
+  function emailOf(token) {
+    try {
+      var s = atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'));
+      var hex = s.split('').map(function (c) { return '%' + ('0' + c.charCodeAt(0).toString(16)).slice(-2); });
+      return JSON.parse(decodeURIComponent(hex.join(''))).email || '';
+    } catch (e) { return ''; }
+  }
+  /** 札をしまって いつものログインへ */
+  function endLink(msg, ok) {
+    global.history.replaceState(null, '', global.location.pathname + global.location.search);
+    q('np').hidden = true;
+    q('login').hidden = false;
+    alertBox('alert', msg, ok);
+  }
+  function startNewPassword(link) {
+    q('login').hidden = true;
+    q('np').hidden = false;
+    q('np-who').textContent = (link.email ? link.email + ' の' : '') + '新しいパスワードを決めてください。';
+    q('b-np').onclick = function () {
+      var pw = q('np1').value;
+      if (pw.length < 8) { alertBox('alert', 'パスワードは8文字以上にしてください。'); return; }
+      if (pw !== q('np2').value) { alertBox('alert', '2つの欄に同じパスワードを入れてください。'); return; }
+      q('b-np').disabled = true;
+      alertBox('alert', '');
+      DB.Auth.setPasswordByLink(link.token, pw).then(function (r) {
+        q('b-np').disabled = false;
+        if (r === 'ok') {
+          q('email').value = link.email;
+          q('pw').value = '';
+          endLink('パスワードを決めました。新しいパスワードで入ってください。', true);
+        } else if (r === 'dead') endLink(DEAD_LINK);
+        else if (r === 'net') alertBox('alert', 'つながりませんでした。電波を確かめて、もう一度押してください。');
+        else alertBox('alert', 'このパスワードには決められませんでした。別のパスワードにしてください。');
+      });
+    };
+  }
+
   /* ── ログイン（★自前★） ──────────────────────────────────── */
   function startLogin() {
+    var link = linkFromUrl();
+    if (link && link.dead) endLink(DEAD_LINK);
+    else if (link) startNewPassword(link);
     q('b-in').onclick = function () {
       DB.Auth.signIn(q('email').value.trim(), q('pw').value).then(function (r) {
         if (r.error) { alertBox('alert', '入れませんでした（' + r.error.message + '）'); return; }
